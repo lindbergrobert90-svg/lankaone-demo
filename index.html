@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>LankaOne demo</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#7d1535">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LankaOne">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="demo.css">
+<script src="mock.js"></script>
+<script src="i18n.js" defer></script>
+<script src="app.js" defer></script>
+<script type="module" src="pdfview.js"></script>
+</head>
+<body>
+<div id="app" class="app" hidden>
+  <header class="top">
+    <a class="brand" href="#inbox">
+      <img src="icon.svg" alt="" width="34" height="34">
+      <span>LankaOne</span>
+    </a>
+    <div class="top-right">
+      <label class="lang"><span class="sr" data-i18n="language">Language</span>
+        <select id="lang">
+          <option value="en">English</option>
+          <option value="si">සිංහල</option>
+          <option value="ta">தமிழ்</option>
+        </select>
+      </label>
+      <span class="who" id="who"></span>
+      <button class="ghost" id="signout" type="button" data-i18n="signOut">Sign out</button>
+    </div>
+  </header>
+  <div class="main">
+    <nav class="rail" id="rail" aria-label="Mailbox"></nav>
+    <section class="list" aria-labelledby="listTitle">
+      <div class="list-head">
+        <h1 id="listTitle"></h1>
+        <input id="search" class="search" type="search" autocomplete="off" data-i18n-placeholder="search">
+        <div class="chips" id="chips"></div>
+      </div>
+      <div class="items" id="items" aria-live="polite"></div>
+    </section>
+    <section class="reader" id="reader" aria-live="polite"></section>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Mailbox"></nav>
+</div>
+
+<main id="signin" class="signin" hidden>
+  <div class="card">
+    <img src="icon.svg" alt="" width="52" height="52">
+    <h1 data-i18n="signInTitle">Sign in to LankaOne</h1>
+    <p class="muted" data-i18n="tagline">Your digital life. In one place.</p>
+    <div id="signinOidc" hidden>
+      <button class="primary wide" id="oidcLogin" type="button" data-i18n="signInButton">Sign in with SL-UDI or passkey</button>
+    </div>
+    <form id="signinDev" hidden>
+      <label for="devNic" data-i18n="nic">NIC number</label>
+      <input id="devNic" inputmode="numeric" autocomplete="off" value="199012345678">
+      <button class="primary wide" type="submit" data-i18n="signInDev">Sign in (development)</button>
+      <p class="note" data-i18n="devNote">Development mode: no real sign-in. Demo NIC 199012345678 has sample mail.</p>
+    </form>
+    <p class="error" id="signinError" role="alert"></p>
+    <p class="demo-note">Demo of the LankaOne citizen app with sample data. Everything runs on your device; nothing is sent anywhere. All senders and people are fictional.</p>
+    <label class="lang center"><span class="sr" data-i18n="language">Language</span>
+      <select id="lang2">
+        <option value="en">English</option>
+        <option value="si">සිංහල</option>
+        <option value="ta">தமிழ்</option>
+      </select>
+    </label>
+  </div>
+</main>
+
+<dialog id="payDialog" class="sheet" aria-labelledby="payTitle">
+  <form method="dialog" id="payForm">
+    <h2 id="payTitle" data-i18n="payTitle">Confirm payment</h2>
+    <p class="muted" id="payWhat"></p>
+    <p class="amount" id="payAmount"></p>
+    <p class="note" data-i18n="payNote">Money is sent through LankaOne's licensed payment partner. You will get a receipt in your mailbox.</p>
+    <p class="error" id="payError" role="alert"></p>
+    <div class="row-end">
+      <button class="ghost" value="cancel" type="submit" data-i18n="cancel">Cancel</button>
+      <button class="accent" id="payConfirm" type="button" data-i18n="confirmPay">Confirm payment</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<noscript>LankaOne needs JavaScript.</noscript>
+</body>
+</html>

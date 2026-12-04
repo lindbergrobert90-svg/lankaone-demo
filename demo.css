@@ -1,0 +1,16 @@
+/* Demo-only additions: the paper preview and the demo controls. */
+.paper { max-width: 820px; margin: 0 auto; background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
+  padding: clamp(20px, 4vw, 44px); box-shadow: 0 12px 30px -18px rgba(60, 10, 25, .35); min-height: 360px; }
+.paper h3 { margin: 0 0 4px; font-size: 22px; border-bottom: 2px solid var(--ink); padding-bottom: 10px; }
+.paper pre { font: 15px/1.7 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 18px 0 0; }
+.demo-note { font-size: 13px; color: var(--mute); background: var(--soft); border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
+.demo-box { position: fixed; left: 16px; bottom: 16px; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.demo-toggle { background: var(--teal); color: #fff; border: 0; border-radius: 99px; padding: 10px 16px; font-weight: 700; min-height: 44px;
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, .45); }
+.demo-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 14px; width: min(300px, calc(100vw - 32px));
+  box-shadow: 0 16px 40px -18px rgba(0, 0, 0, .5); }
+.demo-panel p { margin: 0 0 10px; font-size: 14px; }
+.demo-panel .accent { width: 100%; }
+.demo-panel .note { margin: 10px 0 0; }
+@media (max-width: 700px) { .demo-box { bottom: 72px; } }
+body:has(#app[hidden]) .demo-box { display: none; }
