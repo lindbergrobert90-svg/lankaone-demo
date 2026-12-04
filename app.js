@@ -58,6 +58,7 @@
     topay: "M2 5h20v14H2zM2 10h20",
     senders: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c1-4 4-6 8-6s7 2 8 6",
     security: "M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5zM8.5 12l2.5 2.5 4.5-5",
+    family: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c.8-3.5 3.6-5.5 7-5.5s6.2 2 7 5.5M16 3.2a4 4 0 0 1 0 7.6M18 15.8c2 .7 3.4 2.5 4 5.2",
   };
   function icon(name) {
     const NS = "http://www.w3.org/2000/svg";
@@ -152,8 +153,8 @@
   }
   async function signOut(message) {
     const idToken = store.get("lk-id-token");
-    for (const k of ["lk-token", "lk-id-token", "lk-pending-pay"]) store.del(k);
-    state.token = null; state.me = null; state.docs = []; revokeBlobs();
+    for (const k of ["lk-token", "lk-id-token", "lk-pending-pay", "lk-mailbox"]) store.del(k);
+    state.token = null; state.me = null; state.docs = []; state.sharing = []; state.mailbox = null; state.picked.clear(); revokeBlobs();
     if (state.config.mode === "oidc" && idToken && !message) {
       const d = await discover().catch(() => null);
       if (d && d.end_session_endpoint) {
@@ -171,42 +172,92 @@
   }
 
   // ---------- state and data ----------
-  const state = { config: {}, token: null, me: null, docs: [], senders: [], activity: [], view: "inbox", sel: null, filter: "all", q: "", files: {} };
+  // mailbox is null for your own mailbox, or a share you help with.
+  const state = { config: {}, token: null, me: null, docs: [], senders: [], activity: [], sharing: [], mailbox: null,
+    view: "inbox", sel: null, filter: "all", q: "", files: {}, picked: new Set() };
   function revokeBlobs() { for (const f of Object.values(state.files)) URL.revokeObjectURL(f.url); state.files = {}; }
+
+  // Where the current mailbox's documents live, and what you may do there.
+  const base = () => (state.mailbox ? "/v1/shared/" + encodeURIComponent(state.mailbox.id) : "/v1/me");
+  const docPath = (id) => base() + "/documents/" + encodeURIComponent(id);
+  const canPay = () => !state.mailbox || state.mailbox.can_pay;
+  const helping = () => state.sharing.filter((s) => s.role === "helper" && s.status === "active");
+  const plain = (name) => String(name || "").replace(/\s*\(demo\)/, "");
+  const isoDay = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const stepUpParams = () => Object.assign({ prompt: "login", max_age: "0" }, state.config.step_up_acr ? { acr_values: state.config.step_up_acr } : {});
+
+  async function loadDocs() {
+    const docs = await api(base() + "/documents");
+    state.docs = docs.documents.sort((a, b) => b.issued.localeCompare(a.issued)); // newest document date first
+    state.picked = new Set([...state.picked].filter((id) => state.docs.some((d) => d.id === id && d.invoice && !d.invoice.paid)));
+  }
+  async function loadSharing() { state.sharing = (await api("/v1/me/sharing")).sharing; }
 
   window.__lankaoneReload = () => loadAll();
   async function loadAll() {
-    const [me, docs, senders] = await Promise.all([api("/v1/me"), api("/v1/me/documents"), api("/v1/me/senders")]);
+    const [me, senders] = await Promise.all([api("/v1/me"), api("/v1/me/senders"), loadSharing()]);
     state.me = me; state.senders = senders.senders;
-    state.docs = docs.documents.sort((a, b) => b.issued.localeCompare(a.issued)); // newest document date first
+    state.mailbox = helping().find((s) => s.id === store.get("lk-mailbox")) || null;
+    await loadDocs();
     $("signin").hidden = true; $("app").hidden = false;
     $("who").textContent = me.name;
     route();
     const pending = store.get("lk-pending-pay");
-    if (pending) { store.del("lk-pending-pay"); const d = state.docs.find((x) => x.id === pending); if (d) openPay(d); }
+    if (pending) {
+      store.del("lk-pending-pay");
+      let ids = []; try { ids = JSON.parse(pending); } catch { ids = [pending]; }
+      const bills = state.docs.filter((d) => ids.includes(d.id) && d.invoice && !d.invoice.paid);
+      if (bills.length) openPay(bills);
+    }
+  }
+  async function switchMailbox(share) {
+    state.mailbox = share; state.sel = null; state.picked.clear(); revokeBlobs();
+    if (share) store.set("lk-mailbox", share.id); else store.del("lk-mailbox");
+    try { await loadDocs(); } catch (e) { toast(e.message); }
+    if (location.hash === "#inbox") route(); else go("inbox");
   }
   const unpaid = () => state.docs.filter((d) => d.invoice && !d.invoice.paid);
 
-  // ---------- routing: #inbox, #topay/doc_123, #senders, #security ----------
+  // ---------- routing: #inbox, #topay/doc_123, #senders, #security, #family/invite ----------
+  const views = () => (state.mailbox ? ["inbox", "topay", "family"] : ["inbox", "topay", "senders", "security", "family"]);
   function route() {
     const [view, sel] = location.hash.slice(1).split("/");
-    state.view = ["inbox", "topay", "senders", "security"].includes(view) ? view : "inbox";
+    state.view = views().includes(view) ? view : "inbox";
     state.sel = sel || null;
     if (state.view === "security") api("/v1/me/activity").then((a) => { state.activity = a.activity; render(); }).catch(() => {});
+    // Refresh the list only: redrawing the reader would wipe a half-filled invitation form.
+    if (state.view === "family") loadSharing().then(() => { renderNav(); renderList(); }).catch(() => {});
     render();
   }
   const go = (view, sel) => { location.hash = view + (sel ? "/" + sel : ""); };
 
   // ---------- rendering ----------
   function render() {
-    renderNav(); renderList(); renderReader();
+    renderMailboxBar(); renderNav(); renderList(); renderReader();
     $("reader").classList.toggle("open", !!state.sel);
   }
+  // Switch between your mailbox and ones shared with you; a banner says whose mail is shown.
+  function renderMailboxBar() {
+    const sel = $("mailbox");
+    const shares = helping();
+    sel.closest("label").hidden = !shares.length;
+    sel.replaceChildren(h("option", { value: "", text: t("myMailbox") }),
+      ...shares.map((s) => h("option", { value: s.id, text: t("theirMailbox", { name: plain(s.person_name) }) })));
+    sel.value = state.mailbox ? state.mailbox.id : "";
+    const bar = $("helping");
+    bar.hidden = !state.mailbox;
+    if (state.mailbox) {
+      bar.replaceChildren(h("span", { text: t("helpingBanner", { name: plain(state.mailbox.person_name) }) + " " +
+        t(state.mailbox.can_pay ? "helpingPay" : "helpingRead") }),
+        h("button", { class: "ghost small", type: "button", text: t("backToMine"), onclick: () => switchMailbox(null) }));
+    }
+  }
   function renderNav() {
-    const views = [["inbox", state.docs.filter((d) => d.unread).length], ["topay", unpaid().length], ["senders", 0], ["security", 0]];
+    const counts = { inbox: state.docs.filter((d) => d.unread).length, topay: unpaid().length,
+      family: state.sharing.filter((s) => s.role === "helper" && s.status === "pending").length };
     for (const target of [$("rail"), $("tabs")]) {
-      target.replaceChildren(...views.map(([v, n]) => h("a", { href: "#" + v, "aria-current": state.view === v ? "page" : null },
-        icon(v), h("span", { text: t(v === "topay" ? "toPay" : v) }), n ? h("span", { class: "count", text: String(n) }) : null)));
+      target.replaceChildren(...views().map((v) => h("a", { href: "#" + v, "aria-current": state.view === v ? "page" : null },
+        icon(v), h("span", { text: t(v === "topay" ? "toPay" : v) }), counts[v] ? h("span", { class: "count", text: String(counts[v]) }) : null)));
     }
   }
   function statusTag(d) {
@@ -228,18 +279,41 @@
     if (state.view === "security") return items.replaceChildren(profilePanel(),
       h("button", { class: "item", type: "button", onclick: () => go("security", "activity") }, h("div", { class: "logo" }, icon("security")),
         h("div", {}, h("b", { text: t("activity") })), h("div", { class: "side", text: "›" })));
+    if (state.view === "family") return items.replaceChildren(...familyList());
     let list = state.view === "topay" ? unpaid() : state.docs;
     if (state.view === "inbox" && state.filter !== "all") list = list.filter((d) => d.type === state.filter);
     const q = state.q.trim().toLowerCase();
     if (q) list = list.filter((d) => (d.sender_name + " " + d.title).toLowerCase().includes(q));
     if (!list.length) return items.replaceChildren(h("p", { class: "empty", text: t(state.view === "topay" ? "emptyToPay" : "emptyInbox") }));
-    items.replaceChildren(...list.map((d) => h("button", {
+    if (state.view === "topay" && canPay()) return items.replaceChildren(...payList(list));
+    items.replaceChildren(...list.map(docRow));
+  }
+  function docRow(d) {
+    return h("button", {
       class: "item" + (d.unread ? " unread" : ""), type: "button", "aria-current": String(state.sel === d.id),
       onclick: () => go(state.view, d.id),
     }, senderLogo(d.sender_id, d.sender_name),
       h("div", {}, h("b", { text: d.sender_name }), h("div", { class: "sub", text: d.title }), statusTag(d)),
       h("div", { class: "side" }, h("span", { class: "nw", text: fmtDate(localDate(d.issued)) }),
-        d.invoice ? h("strong", { text: money(d.invoice.amount_cents, d.invoice.currency) }) : null))));
+        d.invoice ? h("strong", { text: money(d.invoice.amount_cents, d.invoice.currency) }) : null));
+  }
+  // "To pay": tick bills and pay them together with one confirmation.
+  function payList(list) {
+    const toggle = (ids, on) => { for (const id of ids) (on ? state.picked.add(id) : state.picked.delete(id)); renderList(); };
+    const all = list.every((d) => state.picked.has(d.id));
+    const head = h("label", { class: "pick-all" },
+      h("input", { type: "checkbox", checked: all, onchange: (e) => toggle(list.map((d) => d.id), e.target.checked) }),
+      h("span", { text: t("selectAll") }));
+    const rows = list.map((d) => h("div", { class: "pick-row" },
+      h("label", { class: "pick" }, h("input", { type: "checkbox", "aria-label": d.sender_name + " · " + d.title,
+        checked: state.picked.has(d.id), onchange: (e) => toggle([d.id], e.target.checked) })),
+      docRow(d)));
+    const chosen = list.filter((d) => state.picked.has(d.id));
+    const total = chosen.reduce((sum, d) => sum + d.invoice.amount_cents, 0);
+    const bar = h("div", { class: "pay-bar" }, h("button", { class: "accent wide", type: "button", disabled: !chosen.length,
+      text: chosen.length ? t(chosen.length === 1 ? "payOne" : "payN", { n: chosen.length, amount: money(total, "LKR") }) : t("pickBills"),
+      onclick: () => openPay(chosen) }));
+    return [head, ...rows, bar];
   }
   function senderRow(s) {
     const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(s.digital),
@@ -265,9 +339,99 @@
       h("p", { class: "note", text: t("neverLinks") }));
   }
 
+  // ---------- family sharing ----------
+  const SHARE_STATUS = { pending: "statusPending", active: "statusActive", expired: "statusExpired", ended: "statusEnded", declined: "statusDeclined" };
+  function shareLine(s) {
+    const bits = [t(s.can_pay ? "readPay" : "readOnly")];
+    if (s.hide_health) bits.push(t("healthHidden"));
+    if (s.expires) bits.push(t("until", { date: fmtDate(new Date(new Date(s.expires).getTime() - 1)) }));
+    return bits.join(" · ");
+  }
+  async function shareAction(path, method, message) {
+    try {
+      await api(path, { method });
+      await loadSharing();
+      if (state.mailbox && !helping().some((s) => s.id === state.mailbox.id)) await switchMailbox(null);
+      render(); toast(message);
+    } catch (e) { toast(e.message); }
+  }
+  function personRow(s, endLabel, onEnd, onOpen) {
+    return h("div", { class: "item person" }, senderLogo(s.id, s.person_name),
+      h("div", {}, h("b", { text: s.person_name }), h("div", { class: "sub", text: shareLine(s) }),
+        h("span", { class: "tag " + (s.status === "active" ? "ok" : "due"), text: t(SHARE_STATUS[s.status] || "statusEnded") })),
+      h("div", { class: "side stack" },
+        onOpen ? h("button", { class: "primary small", type: "button", text: t("openMailbox"), onclick: onOpen }) : null,
+        h("button", { class: "ghost small", type: "button", text: endLabel, onclick: onEnd })));
+  }
+  function familyList() {
+    const out = [];
+    const forMe = state.sharing.filter((s) => s.role === "helper");
+    for (const s of forMe.filter((x) => x.status === "pending")) {
+      out.push(h("div", { class: "panel invite" }, h("b", { text: t("pendingYou", { name: s.person_name }) }),
+        h("p", { class: "note", text: shareLine(s) }),
+        h("div", { class: "row-end" },
+          h("button", { class: "ghost", type: "button", text: t("decline"),
+            onclick: () => shareAction("/v1/me/sharing/" + encodeURIComponent(s.id) + "/decline", "POST", t("declinedToast")) }),
+          h("button", { class: "primary", type: "button", text: t("accept"),
+            onclick: () => shareAction("/v1/me/sharing/" + encodeURIComponent(s.id) + "/accept", "POST", t("accepted", { name: plain(s.person_name) })) }))));
+    }
+    if (!state.mailbox) {
+      out.push(h("p", { class: "note intro", text: t("familyIntro") }),
+        h("div", { class: "pad" }, h("button", { class: "primary wide", type: "button", text: t("invite"), onclick: () => go("family", "invite") })),
+        h("h3", { class: "list-sub", text: t("yourHelpers") }));
+      const helpers = state.sharing.filter((s) => s.role === "owner" && ["pending", "active", "expired"].includes(s.status));
+      if (!helpers.length) out.push(h("p", { class: "note pad", text: t("noHelpers") }));
+      for (const s of helpers) out.push(personRow(s, t("remove"), () => shareAction("/v1/me/sharing/" + encodeURIComponent(s.id), "DELETE", t("removed"))));
+    }
+    const active = forMe.filter((s) => s.status === "active");
+    if (active.length) {
+      out.push(h("h3", { class: "list-sub", text: t("sharedWithYou") }));
+      for (const s of active) {
+        out.push(personRow(s, t("leave"), () => shareAction("/v1/me/sharing/" + encodeURIComponent(s.id), "DELETE", t("left")),
+          state.mailbox && state.mailbox.id === s.id ? null : () => switchMailbox(s)));
+      }
+    }
+    return out;
+  }
+  function inviteForm() {
+    const nic = h("input", { id: "invNic", inputmode: "numeric", autocomplete: "off", required: true });
+    const read = h("input", { type: "radio", name: "perm", value: "read", checked: true });
+    const pay = h("input", { type: "radio", name: "perm", value: "pay" });
+    const hide = h("input", { type: "checkbox", id: "invHide", checked: true });
+    const ends = h("input", { type: "date", id: "invEnds", min: isoDay(1) });
+    const err = h("p", { class: "error", role: "alert" });
+    return h("form", { class: "panel form", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      const body = { helper: { nic: nic.value.trim() }, can_pay: pay.checked, hide_health: hide.checked };
+      if (ends.value) body.expires = ends.value;
+      try {
+        await api("/v1/me/sharing", { method: "POST", body });
+        await loadSharing(); toast(t("inviteSent")); go("family");
+      } catch (x) {
+        if (x instanceof StepUpNeeded && state.config.mode === "oidc") {
+          err.textContent = t("stepUp"); store.set("lk-return", "#family/invite");
+          setTimeout(() => oidcLogin(stepUpParams()), 900); return;
+        }
+        err.textContent = x.message;
+      }
+    } },
+      h("h2", { text: t("invite") }), h("p", { class: "note", text: t("inviteHow") }),
+      h("label", { for: "invNic", text: t("helperNic") }), nic,
+      h("fieldset", {}, h("legend", { text: t("permission") }),
+        h("label", { class: "choice" }, read, h("span", { text: t("canRead") })),
+        h("label", { class: "choice" }, pay, h("span", { text: t("canReadPay") }))),
+      h("label", { class: "choice" }, hide, h("span", { text: t("hideHealth") })),
+      h("label", { for: "invEnds", text: t("endsOn") }), ends,
+      err, h("button", { class: "primary wide", type: "submit", text: t("sendInvite") }));
+  }
+
   const ACTIONS = { "document.delivered": "act_delivered", "document.opened": "act_opened", "invoice.paid": "act_paid",
     "citizen.signed_in": "act_signed_in", "citizen.signed_up": "act_signed_up", "consent.changed": "act_consent",
-    "citizen.sludi_linked": "act_sludi_linked", "citizen.registered": "act_registered" };
+    "citizen.sludi_linked": "act_sludi_linked", "citizen.registered": "act_registered", "sharing.invited": "act_invited",
+    "sharing.accepted": "act_accepted", "sharing.declined": "act_declinedInv", "sharing.ended": "act_shareEnded",
+    "payments.batch": "act_batch" };
+  // Activity details start with "helper: <name>" when a family member acted.
+  const helperName = (detail) => (detail && detail.startsWith("helper: ") ? detail.slice(8).replace(/\s+(LKR|\(|combined).*$/, "") : "");
   function renderReader() {
     const r = $("reader");
     const back = h("button", { class: "back", type: "button", text: t("back"), onclick: () => go(state.view) });
@@ -275,20 +439,27 @@
       const rows = state.activity.map((a) => {
         const doc = state.docs.find((d) => d.id === a.subject);
         const label = a.result === "denied" ? t("act_denied") : ACTIONS[a.action] ? t(ACTIONS[a.action]) : a.action;
+        const who = helperName(a.detail);
+        const notes = [doc ? doc.sender_name + " · " + doc.title : "", who ? t(a.action.startsWith("sharing.") ? "withName" : "by", { name: who }) : ""].filter(Boolean).join(" · ");
         return h("tr", { class: a.result === "ok" ? "" : "bad" }, h("td", { class: "nw", text: fmtTime(new Date(a.at)) }),
-          h("td", {}, h("b", { text: label }), doc ? h("div", { class: "note", text: doc.sender_name + " · " + doc.title }) : null));
+          h("td", {}, h("b", { text: label }), notes ? h("div", { class: "note", text: notes }) : null));
       });
       return r.replaceChildren(back, h("div", { class: "panel" }, h("h2", { text: t("activity") }),
         h("div", { class: "scroll" }, h("table", { class: "log" }, h("tbody", {}, rows)))));
     }
+    if (state.view === "family") {
+      if (state.sel === "invite" && !state.mailbox) return r.replaceChildren(back, inviteForm());
+      return r.replaceChildren(h("div", { class: "welcome" }, h("h2", { text: t("family") }), h("p", { class: "muted", text: t("familyIntro") })));
+    }
     const d = state.docs.find((x) => x.id === state.sel);
     if (!d) {
-      return r.replaceChildren(h("div", { class: "welcome" }, h("h2", { text: t("welcome", { name: state.me.name.replace(/\s*\(demo\)/, "") }) }),
-        h("p", { class: "muted", text: t(state.view === "senders" ? "sendersIntro" : "selectDoc") })));
+      const name = state.mailbox ? t("theirMailbox", { name: plain(state.mailbox.person_name) }) : t("welcome", { name: plain(state.me.name) });
+      return r.replaceChildren(h("div", { class: "welcome" }, h("h2", { text: name }),
+        h("p", { class: "muted", text: t(state.view === "senders" ? "sendersIntro" : state.view === "topay" && canPay() ? "pickHint" : "selectDoc") })));
     }
     const actions = h("div", { class: "actions" });
-    if (d.invoice && !d.invoice.paid) actions.append(h("button", { class: "accent", type: "button",
-      text: t("pay", { amount: money(d.invoice.amount_cents, d.invoice.currency) }), onclick: () => openPay(d) }));
+    if (d.invoice && !d.invoice.paid && canPay()) actions.append(h("button", { class: "accent", type: "button",
+      text: t("pay", { amount: money(d.invoice.amount_cents, d.invoice.currency) }), onclick: () => openPay([d]) }));
     const meta = h("div", { class: "meta" }, h("div", {}, h("span", { text: t("issued") }), h("strong", { text: fmtDate(localDate(d.issued)) })));
     if (d.invoice) {
       meta.append(h("div", {}, h("span", { text: t("amount") }), h("strong", { text: money(d.invoice.amount_cents, d.invoice.currency) })),
@@ -307,7 +478,7 @@
   async function showFile(d, frame, actions) {
     try {
       if (!state.files[d.id]) {
-        const full = await api("/v1/me/documents/" + encodeURIComponent(d.id));
+        const full = await api(docPath(d.id));
         const bytes = Uint8Array.from(atob(full.file), (c) => c.charCodeAt(0));
         state.files[d.id] = { bytes, url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })) };
         if (d.unread) { d.unread = false; renderNav(); renderList(); }
@@ -346,34 +517,39 @@
     box.removeAttribute("aria-busy");
   }
 
-  // ---------- paying ----------
+  // ---------- paying: one bill or several, always one confirmation ----------
   let paying = null;
-  function openPay(d) {
-    paying = d;
-    $("payWhat").textContent = d.sender_name + " · " + d.title;
-    $("payAmount").textContent = money(d.invoice.amount_cents, d.invoice.currency);
+  function openPay(bills) {
+    paying = bills;
+    const total = bills.reduce((sum, d) => sum + d.invoice.amount_cents, 0);
+    $("payWhat").textContent = bills.length === 1 ? bills[0].sender_name + " · " + bills[0].title : t("billsN", { n: bills.length });
+    $("payList").replaceChildren(...(bills.length > 1 ? bills.map((d) => h("li", {},
+      h("span", { text: plain(d.sender_name) + " · " + d.title }), h("strong", { class: "nw", text: money(d.invoice.amount_cents, d.invoice.currency) }))) : []));
+    $("payList").hidden = bills.length < 2;
+    $("payAmount").textContent = money(total, "LKR");
+    $("payNote").textContent = state.mailbox ? t("payNoteHelper", { name: plain(state.mailbox.person_name) }) : t("payNote");
     $("payError").textContent = "";
     $("payConfirm").disabled = false;
     $("payDialog").showModal();
   }
   async function confirmPay() {
-    const d = paying; if (!d) return;
+    const bills = paying; if (!bills) return;
     $("payConfirm").disabled = true;
     try {
-      const res = await api("/v1/me/documents/" + encodeURIComponent(d.id) + "/pay", { method: "POST" });
+      const res = bills.length === 1
+        ? await api(docPath(bills[0].id) + "/pay", { method: "POST" })
+        : await api(base() + "/payments", { method: "POST", body: { document_ids: bills.map((d) => d.id) } });
       $("payDialog").close();
-      d.invoice.paid = true; d.status = "paid";
-      toast(t("paidToast", { ref: res.payment_ref }));
+      for (const d of bills) { d.invoice.paid = true; d.status = "paid"; state.picked.delete(d.id); }
+      toast(bills.length === 1 ? t("paidToast", { ref: res.payment_ref }) : t("paidManyToast", { n: bills.length, ref: res.payment_ref }));
       render();
     } catch (e) {
       if (e instanceof StepUpNeeded && state.config.mode === "oidc") {
         // Ask the identity provider for a fresh, strong sign-in, then come back.
-        store.set("lk-pending-pay", d.id);
-        store.set("lk-return", "#" + state.view + "/" + d.id);
+        store.set("lk-pending-pay", JSON.stringify(bills.map((d) => d.id)));
+        store.set("lk-return", "#" + state.view + (bills.length === 1 ? "/" + bills[0].id : ""));
         $("payError").textContent = t("stepUp");
-        const extra = { prompt: "login", max_age: "0" };
-        if (state.config.step_up_acr) extra.acr_values = state.config.step_up_acr;
-        setTimeout(() => oidcLogin(extra), 900);
+        setTimeout(() => oidcLogin(stepUpParams()), 900);
         return;
       }
       $("payError").textContent = e.message;
@@ -388,6 +564,7 @@
     $("lang2").addEventListener("change", (e) => setLanguage(e.target.value));
     $("signout").addEventListener("click", () => signOut());
     $("search").addEventListener("input", (e) => { state.q = e.target.value; renderList(); });
+    $("mailbox").addEventListener("change", (e) => switchMailbox(helping().find((s) => s.id === e.target.value) || null));
     $("payConfirm").addEventListener("click", confirmPay);
     $("payDialog").addEventListener("close", () => { paying = null; });
     window.addEventListener("hashchange", () => { if (state.me) route(); });

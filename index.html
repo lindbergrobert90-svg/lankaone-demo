@@ -29,6 +29,9 @@
       <span>LankaOne</span>
     </a>
     <div class="top-right">
+      <label class="lang" hidden><span class="sr" data-i18n="mailboxLabel">Mailbox</span>
+        <select id="mailbox"></select>
+      </label>
       <label class="lang"><span class="sr" data-i18n="language">Language</span>
         <select id="lang">
           <option value="en">English</option>
@@ -40,6 +43,7 @@
       <button class="ghost" id="signout" type="button" data-i18n="signOut">Sign out</button>
     </div>
   </header>
+  <div class="helping" id="helping" role="status" hidden></div>
   <div class="main">
     <nav class="rail" id="rail" aria-label="Mailbox"></nav>
     <section class="list" aria-labelledby="listTitle">
@@ -70,7 +74,7 @@
       <p class="note" data-i18n="devNote">Development mode: no real sign-in. Demo NIC 199012345678 has sample mail.</p>
     </form>
     <p class="error" id="signinError" role="alert"></p>
-    <p class="demo-note">Demo of the LankaOne citizen app with sample data. Everything runs on your device; nothing is sent anywhere. All senders and people are fictional.</p>
+    <p class="demo-note">Demo of the LankaOne citizen app with fictional sample data. Everything runs on your device; nothing is sent anywhere. Demo NICs: 199012345678 (Nimali) and 198876543210 (Kasun).</p>
     <label class="lang center"><span class="sr" data-i18n="language">Language</span>
       <select id="lang2">
         <option value="en">English</option>
@@ -85,8 +89,9 @@
   <form method="dialog" id="payForm">
     <h2 id="payTitle" data-i18n="payTitle">Confirm payment</h2>
     <p class="muted" id="payWhat"></p>
+    <ul class="paylist" id="payList" hidden></ul>
     <p class="amount" id="payAmount"></p>
-    <p class="note" data-i18n="payNote">Money is sent through LankaOne's licensed payment partner. You will get a receipt in your mailbox.</p>
+    <p class="note" id="payNote" data-i18n="payNote">Money is sent through LankaOne's licensed payment partner. You will get a receipt in your mailbox.</p>
     <p class="error" id="payError" role="alert"></p>
     <div class="row-end">
       <button class="ghost" value="cancel" type="submit" data-i18n="cancel">Cancel</button>

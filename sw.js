@@ -4,7 +4,7 @@
 // (mail, account data) or the sign-in configuration: those always come fresh
 // from the server, so nothing private is left in the phone's cache.
 "use strict";
-const CACHE = "lankaone-demo-v1"; // change on every release
+const CACHE = "lankaone-demo-v2"; // change on every release
 const SHELL = ["./", "app.css", "demo.css", "app.js", "mock.js", "i18n.js", "pdfview.js", "icon.svg", "manifest.json",
   "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "icons/icon-192.png"];
 
