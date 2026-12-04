@@ -29,10 +29,16 @@
   const docs = [];
   const previews = {};
   const shares = [];
+  // Business portal (sender s3, the demo employer)
+  const staff = [
+    { id: "stf_priya", sender: "s3", email: "priya@ruwantextiles.example", name: "Priya Fernando (demo)", role: "admin", active: true, created: day(-200) + "T09:00:00Z" },
+    { id: "stf_dilan", sender: "s3", email: "dilan@ruwantextiles.example", name: "Dilan Jayawardena (demo)", role: "preparer", active: true, created: day(-150) + "T09:00:00Z" },
+  ];
+  const batches = [];
 
   function deliver(cid, sid, type, title, issued, lines, invoice) {
     if (consent[cid + sid] === false) return null; // citizen chose paper
-    const d = { id: "d" + (docs.length + 1), citizen: cid, sender_id: sid, type, title, issued, status: "delivered", unread: true,
+    const d = { id: "d" + (docs.length + 1), citizen: cid, sender_id: sid, type, title, issued, status: "delivered", unread: true, created: now(),
       invoice: invoice ? { ...invoice, currency: "LKR", paid: false } : null };
     docs.push(d);
     previews[d.id] = { title, lines };
@@ -61,11 +67,11 @@
 
   // The demo remembers its sample data on this device, so it survives a
   // reload or closing the installed app. "Reset demo" starts again.
-  const KEY = "lankaone-demo-state-v2";
+  const KEY = "lankaone-demo-state-v3";
   const sessions = {};
   let next = 0;
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify({ docs, previews, shares, consent, activity, sessions, next })); } catch { /* storage off */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ docs, previews, shares, consent, activity, sessions, next, staff, batches })); } catch { /* storage off */ }
   }
   (function restore() {
     let saved = null;
@@ -74,6 +80,8 @@
     docs.splice(0, docs.length, ...saved.docs);
     activity.splice(0, activity.length, ...saved.activity);
     shares.splice(0, shares.length, ...saved.shares);
+    if (saved.staff) staff.splice(0, staff.length, ...saved.staff);
+    if (saved.batches) batches.splice(0, batches.length, ...saved.batches);
     Object.assign(previews, saved.previews); Object.assign(consent, saved.consent); Object.assign(sessions, saved.sessions);
     next = saved.next || 0;
   })();
@@ -166,9 +174,17 @@
       log(c.id, "citizen.signed_in", c.id);
       return json(200, { token: tok, citizen_id: c.id, name: c.name });
     }
+    if (path === "/v1/dev/staff-session" && method === "POST") {
+      const st = staff.find((x) => x.email === String(body.email || "").trim().toLowerCase() && x.active);
+      if (!st) return err(404, "not_found", "No portal access for this email. Try dilan@ruwantextiles.example or priya@ruwantextiles.example.");
+      const tok = rid("tok_");
+      sessions[tok] = st.id;
+      return json(200, { token: tok, name: st.name });
+    }
     const auth = ((init.headers || {}).Authorization || "").replace("Bearer ", "");
+    if (path.startsWith("/v1/portal/")) return portalAPI(path, method, body, sessions[auth]);
     const cid = sessions[auth];
-    if (!cid) return err(401, "unauthorized", "please sign in");
+    if (!cid || cid.startsWith("stf_")) return err(401, "unauthorized", "please sign in");
     const me = byId(cid);
     let m;
 
@@ -251,7 +267,137 @@
     return err(404, "not_found", "no such endpoint");
   }
 
-  window.LANKAONE_DEMO = { preview: (id) => previews[id] || { title: "", lines: [] } };
+  // ---------- business portal (same rules as the real backend) ----------
+  const PRICES = { payslip: 2500, invoice: 3000, letter: 4500, receipt: 800, contract: 15000 };
+  const maskNIC = (v) => { const x = String(v || "").replace(/\s/g, "").toUpperCase(); return x.length > 4 ? "••••" + x.slice(-4) : "••••"; };
+  const staffName = (id) => (staff.find((x) => x.id === id) || {}).name || "";
+  const canDo = (st, ...roles) => st.role === "admin" || roles.includes(st.role);
+  const monthKey = (iso) => iso.slice(0, 7);
+  function itemStatus(b, i) {
+    if (b.status !== "sent") return b.status;
+    const r = b.results[i];
+    if (!r) return "pending";
+    if (r.status !== "delivered") return r.status === "failed" ? "failed" : "paper_needed";
+    const d = docs.find((x) => x.id === r.document_id);
+    if (!d) return "delivered";
+    if (d.invoice && d.invoice.paid) return "paid";
+    return d.unread ? "delivered" : "opened";
+  }
+  function batchView(b, withItems) {
+    const v = { id: b.id, label: b.label, source: "portal", status: b.status, total: b.items.length, created: b.created,
+      created_by: staffName(b.created_by), decided_by: staffName(b.decided_by) || undefined, decided_at: b.decided_at || undefined, counts: {} };
+    const items = b.items.map((it, i) => ({ index: i, reference: it.reference, recipient: it.recipient, type: it.type, title: it.title,
+      amount_cents: it.amount_cents || undefined, status: itemStatus(b, i), document_id: (b.results[i] || {}).document_id }));
+    for (const it of items) v.counts[it.status] = (v.counts[it.status] || 0) + 1;
+    if (withItems) v.items = items;
+    return v;
+  }
+  function portalAPI(path, method, body, sid) {
+    const st = staff.find((x) => x.id === sid && x.active);
+    if (!st) return err(401, "unauthorized", "please sign in with your work account");
+    const sender = senders[st.sender];
+    let m;
+    if (path === "/v1/portal/me") return json(200, { id: st.id, name: st.name, email: st.email, role: st.role, sender: { id: sender.id, name: sender.name, category: sender.category } });
+    if (path === "/v1/portal/overview") {
+      const months = [];
+      for (let i = 5; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); months.push({ month: `${d.getFullYear()}-${pad(d.getMonth() + 1)}`, delivered: 0 }); }
+      // the demo employer's history: about 1,200 payslips a month before LankaOne grew
+      const history = [1180, 1205, 1210, 1228, 1236];
+      months.forEach((m, i) => { if (i < 5) m.delivered = history[i]; });
+      const thisMonth = months[5].month;
+      const mine = docs.filter((d) => d.sender_id === sender.id && monthKey(d.created || d.issued) === thisMonth);
+      months[5].delivered = mine.length;
+      const opened = mine.filter((d) => !d.unread).length;
+      let paper = 0;
+      for (const b of batches) if (b.sender === sender.id && monthKey(b.created) === thisMonth) paper += b.results.filter((r) => r.status !== "delivered" && r.status !== "failed").length;
+      return json(200, { sender_name: sender.name, delivered_this_month: mine.length, opened_this_month: opened,
+        paid_this_month: mine.filter((d) => d.invoice && d.invoice.paid).length, paper_needed_this_month: paper,
+        open_rate: mine.length ? opened / mine.length : 0, awaiting_approval: batches.filter((b) => b.sender === sender.id && b.status === "awaiting_approval").length, months });
+    }
+    if (path === "/v1/portal/batches" && method === "GET") return json(200, { batches: batches.filter((b) => b.sender === sender.id).slice().reverse().map((b) => batchView(b, false)) });
+    if (path === "/v1/portal/batches" && method === "POST") {
+      if (!canDo(st, "preparer")) return err(403, "forbidden", "your role does not allow this");
+      const items = body.items || [];
+      if (!items.length || items.length > 500) return err(400, "invalid", "a batch holds 1 to 500 documents");
+      const b = { id: rid("bat_"), sender: sender.id, label: (body.label || "").trim() || "Batch", status: "awaiting_approval", created: now(),
+        created_by: st.id, results: [], items: items.map((it) => ({ reference: it.reference, recipient: maskNIC(it.recipient.nic), type: it.type, title: it.title,
+          amount_cents: it.invoice ? it.invoice.amount_cents : 0, nic: it.recipient.nic, issued: it.issued, invoice: it.invoice || null, file: it.file })) };
+      batches.push(b);
+      return json(201, batchView(b, true));
+    }
+    if ((m = path.match(/^\/v1\/portal\/batches\/(\w+)$/))) {
+      const b = batches.find((x) => x.id === m[1] && x.sender === sender.id);
+      return b ? json(200, batchView(b, true)) : err(404, "not_found", "not found");
+    }
+    if ((m = path.match(/^\/v1\/portal\/batches\/(\w+)\/(approve|reject)$/)) && method === "POST") {
+      const b = batches.find((x) => x.id === m[1] && x.sender === sender.id);
+      if (!b) return err(404, "not_found", "not found");
+      if (!canDo(st, "approver")) return err(403, "forbidden", "your role does not allow this");
+      if (b.status !== "awaiting_approval") return err(409, "conflict", "this batch is no longer waiting for approval");
+      if (b.created_by === st.id) return err(409, "conflict", "a batch must be approved by someone other than the person who prepared it");
+      b.decided_by = st.id; b.decided_at = now();
+      if (m[2] === "reject") { b.status = "rejected"; for (const it of b.items) { delete it.nic; delete it.file; } return json(200, batchView(b, true)); }
+      for (const it of b.items) {
+        const c = citizens[String(it.nic).replace(/\s/g, "").toUpperCase()];
+        let res = { status: "no_mailbox" };
+        if (c) {
+          let lines = ["(PDF uploaded through LankaOne Business)"];
+          try { lines = atob(it.file).match(/\((.*?)\) Tj/g).map((x) => x.slice(1, -4)).slice(2); } catch { /* not our sample */ }
+          const d = deliver(c.id, sender.id, it.type, it.title, it.issued, lines.length ? lines : ["(PDF uploaded through LankaOne Business)"],
+            it.invoice ? { amount_cents: it.invoice.amount_cents, due: it.invoice.due, reference: it.invoice.reference } : null);
+          res = d ? { status: "delivered", document_id: d.id } : { status: "paper_preferred" };
+        }
+        b.results.push(res);
+        delete it.nic; delete it.file; // like the real backend: NIC numbers are not kept after sending
+      }
+      b.status = "sent";
+      return json(200, batchView(b, true));
+    }
+    if (path === "/v1/portal/staff" && method === "GET") return json(200, { staff: staff.filter((x) => x.sender === sender.id).map((x) => ({ id: x.id, email: x.email, name: x.name, role: x.role, active: x.active, created: x.created })) });
+    if (path === "/v1/portal/staff" && method === "POST") {
+      if (st.role !== "admin") return err(403, "forbidden", "your role does not allow this");
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!email.includes("@") || !String(body.name || "").trim() || !["admin", "preparer", "approver", "viewer"].includes(body.role)) return err(400, "invalid", "a work email, a name and a role are required");
+      if (staff.some((x) => x.email === email)) return err(400, "invalid", "this email already has portal access");
+      const add = { id: rid("stf_"), sender: sender.id, email, name: body.name.trim(), role: body.role, active: true, created: now() };
+      staff.push(add);
+      return json(201, { id: add.id, email: add.email, role: add.role });
+    }
+    if ((m = path.match(/^\/v1\/portal\/staff\/(\w+)$/)) && method === "DELETE") {
+      if (st.role !== "admin") return err(403, "forbidden", "your role does not allow this");
+      const x = staff.find((y) => y.id === m[1] && y.sender === sender.id);
+      if (!x) return err(404, "not_found", "not found");
+      if (x.id === st.id) return err(400, "invalid", "you cannot remove yourself; ask another admin");
+      x.active = false;
+      return json(200, { id: x.id, active: false });
+    }
+    if (path === "/v1/portal/usage") {
+      const thisMonth = new Date().toISOString().slice(0, 7);
+      const count = {};
+      for (const d of docs) if (d.sender_id === sender.id && monthKey(d.created || d.issued) === thisMonth) count[d.type] = (count[d.type] || 0) + 1;
+      const lines = Object.entries(count).map(([type, n]) => ({ type, count: n, unit_cents: PRICES[type], total_cents: n * PRICES[type] }));
+      return json(200, { month: thisMonth, lines, total_cents: lines.reduce((s, l) => s + l.total_cents, 0), note: "Sample prices for the pilot; your contract sets the real price list." });
+    }
+    return err(404, "not_found", "no such endpoint");
+  }
+
+  // Sample December payroll for the portal demo: two employees with
+  // LankaOne, two without (they show up on the paper list).
+  function samplePayroll() {
+    const people = [["199012345678", "EMP-0447", 186500], ["198876543210", "EMP-0451", 172300], ["200455556666", "EMP-0460", 158900], ["199533334444", "EMP-0472", 149750]];
+    const fmt = (c) => (c / 100).toLocaleString("en-LK", { minimumFractionDigits: 2 });
+    let csv = "nic,reference,type,title,issued,file\r\n";
+    const files = people.map(([nic, ref, net]) => {
+      const name = `payslip-${ref.toLowerCase()}.pdf`;
+      csv += `${nic},${ref},payslip,"Payslip, December 2026",${day(0)},${name}\r\n`;
+      const bytes = Uint8Array.from(atob(pdf("Payslip, December 2026", [`Employee ${ref}`, "", "Basic salary           165,000.00",
+        "Allowances              25,000.00", "Deductions            -" + fmt(190000 * 100 - net * 100 + 0).padStart(10), "", "Net pay                " + fmt(net * 100)])), (ch) => ch.charCodeAt(0));
+      return new File([bytes], name, { type: "application/pdf" });
+    });
+    return { label: "December payroll", csv, files };
+  }
+
+  window.LANKAONE_DEMO = { preview: (id) => previews[id] || { title: "", lines: [] }, samplePayroll };
 
   // ---------- demo controls: play the sender, or switch person ----------
   const extra = [
@@ -272,14 +418,15 @@
     return b;
   }
   function para(text, cls) { const p = document.createElement("p"); if (cls) p.className = cls; p.textContent = text; return p; }
-  function switchTo(nic) {
+  function switchTo(value) {
     document.getElementById("signout").click();
     setTimeout(() => {
-      const input = document.getElementById("devNic");
-      input.value = nic;
+      const input = document.getElementById("devNic") || document.getElementById("devEmail");
+      input.value = value;
       document.getElementById("signinDev").requestSubmit();
     }, 150);
   }
+  const onPortal = () => !!document.getElementById("devEmail");
   function controls() {
     const box = document.createElement("div");
     box.className = "demo-box";
@@ -295,7 +442,20 @@
     });
     const label = () => { send.textContent = next < extra.length ? labels[next] : "All demo mail sent"; send.disabled = next >= extra.length; };
     label();
+    if (onPortal()) {
+      panel.append(
+        para("You are in LankaOne Business, the portal for organisations. Dilan prepares batches; Priya approves them."),
+        button("Switch to Dilan (prepares)", "ghost wide", () => switchTo("dilan@ruwantextiles.example")),
+        button("Switch to Priya (approves)", "ghost wide", () => switchTo("priya@ruwantextiles.example")),
+        para("After Priya approves, open the citizen app and sign in as Nimali to see the payslip arrive.", "note"),
+        button("Open the citizen app", "accent", () => { location.href = "../index.html"; }),
+        button("Reset demo", "ghost wide", () => { try { localStorage.removeItem(KEY); sessionStorage.clear(); } catch { /* ignore */ } location.reload(); }));
+      box.append(panel, button("Demo controls", "demo-toggle", () => { panel.hidden = !panel.hidden; }));
+      document.body.append(box);
+      return;
+    }
     panel.append(
+      button("Open the business portal", "primary wide", () => { location.href = "portal/index.html"; }),
       para("Play the sender: deliver new mail to Nimali's mailbox."), send,
       para("Try family sharing: as Nimali, invite NIC 198876543210 on the Family page. Then switch to Kasun to accept and help.", "note"),
       button("Switch to Kasun (family member)", "ghost wide", () => switchTo("198876543210")),

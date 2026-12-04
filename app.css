@@ -173,3 +173,4 @@ button:disabled { opacity: .55; cursor: default; }
 .paylist { list-style: none; padding: 0; margin: 10px 0 0; max-height: 40vh; overflow-y: auto; }
 .paylist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 @media (max-width: 700px) { .pay-bar { bottom: 64px; } .helping { font-size: 14px; } }
+.center-text { text-align: center; margin-top: 16px; }

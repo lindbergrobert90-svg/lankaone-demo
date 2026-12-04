@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>LankaOne Business demo</title>
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../app.css">
+<link rel="stylesheet" href="portal.css">
+<link rel="stylesheet" href="../demo.css">
+<script src="../mock.js"></script>
+<script src="portal.js" defer></script>
+</head>
+<body>
+<div id="app" class="papp" hidden>
+  <header class="top">
+    <a class="brand" href="#overview"><img src="../icon.svg" alt="" width="34" height="34"><span>LankaOne <small>Business</small></span></a>
+    <div class="top-right">
+      <span class="who" id="who"></span>
+      <button class="ghost" id="signout" type="button">Sign out</button>
+    </div>
+  </header>
+  <div class="pmain">
+    <nav class="rail" id="rail" aria-label="Portal"></nav>
+    <main class="pcontent" id="content" aria-live="polite"></main>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Portal"></nav>
+</div>
+
+<main id="signin" class="signin" hidden>
+  <div class="card">
+    <img src="../icon.svg" alt="" width="52" height="52">
+    <h1>LankaOne Business</h1>
+    <p class="muted">Send payslips, bills and letters to your customers' and employees' secure mailboxes.</p>
+    <div id="signinOidc" hidden>
+      <button class="primary wide" id="oidcLogin" type="button">Sign in with your work account</button>
+    </div>
+    <form id="signinDev" hidden>
+      <label for="devEmail">Work email</label>
+      <input id="devEmail" type="email" autocomplete="username" value="dilan@ruwantextiles.example">
+      <button class="primary wide" type="submit">Sign in (development)</button>
+      <p class="note">Development mode: no real sign-in. Demo staff: dilan@ruwantextiles.example (prepares) and priya@ruwantextiles.example (admin, approves).</p>
+    </form>
+    <p class="error" id="signinError" role="alert"></p>
+    <p class="demo-note">Demo of LankaOne Business with a fictional employer. Everything runs on your device; nothing is sent anywhere.</p>
+    <p class="note center-text"><a href="../index.html">Not an organisation? Open your LankaOne mailbox</a></p>
+  </div>
+</main>
+
+<dialog id="confirm" class="sheet" aria-labelledby="confirmTitle">
+  <form method="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <p class="error" id="confirmError" role="alert"></p>
+    <div class="row-end">
+      <button class="ghost" value="cancel" type="submit">Cancel</button>
+      <button class="primary" id="confirmOk" type="button"></button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<noscript>LankaOne Business needs JavaScript.</noscript>
+</body>
+</html>
