@@ -101,6 +101,22 @@
   </form>
 </dialog>
 
+<dialog id="schedDialog" class="sheet" aria-labelledby="schedTitle">
+  <form method="dialog">
+    <h2 id="schedTitle" data-i18n="scheduleTitle">Choose a payment date</h2>
+    <p class="muted" id="schedWhat"></p>
+    <label class="date-label" for="schedDate" data-i18n="payOn">Pay on</label>
+    <input type="date" id="schedDate" class="date-input" required>
+    <p class="note" id="schedHint"></p>
+    <p class="note" data-i18n="scheduleNote">LankaOne pays automatically from your account on that day. You can change the date or cancel until then, or pay now instead.</p>
+    <p class="error" id="schedError" role="alert"></p>
+    <div class="row-end">
+      <button class="ghost" value="cancel" type="submit" data-i18n="cancel">Cancel</button>
+      <button class="primary" id="schedConfirm" type="button" data-i18n="confirmSchedule">Schedule payment</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" role="status" hidden></div>
 <noscript>LankaOne needs JavaScript.</noscript>
 </body>

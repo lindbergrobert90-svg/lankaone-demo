@@ -174,3 +174,12 @@ button:disabled { opacity: .55; cursor: default; }
 .paylist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 @media (max-width: 700px) { .pay-bar { bottom: 64px; } .helping { font-size: 14px; } }
 .center-text { text-align: center; margin-top: 16px; }
+
+/* reminders and scheduled payments */
+.panel.remind { margin: 12px 16px; border-color: var(--saf); background: color-mix(in srgb, var(--saf) 14%, var(--bg)); }
+.panel.remind.overdue { border-color: var(--red); background: color-mix(in srgb, var(--red) 10%, var(--bg)); }
+.panel.remind p { margin: 4px 0 10px; }
+.plan { max-width: 820px; margin: 0 auto 14px; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--teal) 14%, var(--bg)); color: var(--teal); font-weight: 600; }
+.date-label { display: block; font-weight: 600; margin-top: 12px; }
+.date-input { width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 16px; margin-top: 4px; }
+#remindDays { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 16px; margin-top: 4px; }

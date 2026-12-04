@@ -35,6 +35,8 @@
     { id: "stf_dilan", sender: "s3", email: "dilan@ruwantextiles.example", name: "Dilan Jayawardena (demo)", role: "preparer", active: true, created: day(-150) + "T09:00:00Z" },
   ];
   const batches = [];
+  const schedules = {}; // document id -> pay date
+  const remind = {};    // citizen id -> days before the due date (-1 = never)
 
   function deliver(cid, sid, type, title, issued, lines, invoice) {
     if (consent[cid + sid] === false) return null; // citizen chose paper
@@ -71,7 +73,7 @@
   const sessions = {};
   let next = 0;
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify({ docs, previews, shares, consent, activity, sessions, next, staff, batches })); } catch { /* storage off */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ docs, previews, shares, consent, activity, sessions, next, staff, batches, schedules, remind })); } catch { /* storage off */ }
   }
   (function restore() {
     let saved = null;
@@ -82,6 +84,7 @@
     shares.splice(0, shares.length, ...saved.shares);
     if (saved.staff) staff.splice(0, staff.length, ...saved.staff);
     if (saved.batches) batches.splice(0, batches.length, ...saved.batches);
+    Object.assign(schedules, saved.schedules || {}); Object.assign(remind, saved.remind || {});
     Object.assign(previews, saved.previews); Object.assign(consent, saved.consent); Object.assign(sessions, saved.sessions);
     next = saved.next || 0;
   })();
@@ -109,7 +112,7 @@
   const usable = (s) => s.status === "active" && (!s.expires || Date.now() < Date.parse(s.expires));
   const helperDetail = (hid) => "helper: " + byId(hid).name;
   const view = (d) => ({ id: d.id, sender_id: d.sender_id, sender_name: senders[d.sender_id].name, verified_sender: true, type: d.type,
-    title: d.title, issued: d.issued, status: d.status, unread: d.unread, invoice: d.invoice ? { ...d.invoice } : undefined });
+    title: d.title, issued: d.issued, status: d.status, unread: d.unread, invoice: d.invoice ? { ...d.invoice, scheduled_for: !d.invoice.paid && schedules[d.id] || undefined } : undefined });
   const visible = (owner, hideHealth) => docs.filter((d) => d.citizen === owner && !(hideHealth && isHealth(d)));
 
   function openDoc(owner, id, actor, detail, hideHealth) {
@@ -134,11 +137,39 @@
     let total = 0;
     for (const d of list) {
       d.invoice.paid = true; d.status = "paid"; total += d.invoice.amount_cents;
+      delete schedules[d.id];
       log(owner, "invoice.paid", d.id, "ok", (detail + " combined payment " + ref).trim());
     }
     if (list.length > 1) log(owner, "payments.batch", ref, "ok", (detail + " " + list.length + " bills").trim());
     return [200, { payment_ref: ref, paid: list.map((d) => d.id), total_cents: total, currency: "LKR", bills_paid: list.length }];
   }
+  // Reminders and scheduled payments, same rules as the real backend.
+  const daysTo = (iso) => Math.round((Date.parse(iso + "T00:00:00") - Date.parse(day(0) + "T00:00:00")) / 86400000);
+  function reminders(cid) {
+    const rd = remind[cid] ?? 3;
+    let need = 0;
+    const bills = visible(cid, false).filter((d) => d.invoice && !d.invoice.paid).map((d) => {
+      const left = daysTo(d.invoice.due);
+      const stage = left < 0 ? "overdue" : left === 0 ? "due_today" : rd >= 0 && left <= rd ? "due_soon" : "upcoming";
+      if (stage !== "upcoming" && !schedules[d.id]) need++;
+      return { id: d.id, sender_name: senders[d.sender_id].name, title: d.title, amount_cents: d.invoice.amount_cents,
+        due: d.invoice.due, days_left: left, stage, scheduled_for: schedules[d.id] || undefined };
+    }).sort((a, b) => a.due.localeCompare(b.due));
+    return { remind_days: rd, need_action: need, bills };
+  }
+  // The real server checks every few minutes; the demo runs them on a button.
+  function runScheduled(asIfDue) {
+    let paid = 0;
+    for (const [id, date] of Object.entries(schedules)) {
+      const d = docs.find((x) => x.id === id);
+      if (!d || d.invoice.paid) { delete schedules[id]; continue; }
+      if (!asIfDue && date > day(0)) continue;
+      const [code] = payBills(d.citizen, [id], "scheduled payment", false);
+      if (code === 200) paid++;
+    }
+    return paid;
+  }
+
   function shareView(s, me) {
     const owner = s.owner === me;
     let status = s.status === "revoked" ? "ended" : s.status;
@@ -196,6 +227,34 @@
     if ((m = path.match(/^\/v1\/me\/documents\/(\w+)$/))) {
       const d = openDoc(cid, m[1], cid, "", false);
       return d ? json(200, { ...view(d), file: pdf(previews[d.id].title, previews[d.id].lines), sha256: "demo" }) : err(404, "not_found", "not found");
+    }
+    if (path === "/v1/me/reminders" && method === "GET") return json(200, reminders(cid));
+    if (path === "/v1/me/reminders" && method === "PUT") {
+      const n = Number(body.remind_days);
+      if (!Number.isInteger(n) || n < -1 || n > 14) return err(400, "invalid", "remind_days must be -1 to 14");
+      remind[cid] = n;
+      log(cid, "reminders.changed", cid, "ok", n < 0 ? "off" : n + " days before");
+      return json(200, reminders(cid));
+    }
+    if ((m = path.match(/^\/v1\/me\/documents\/(\w+)\/schedule$/))) {
+      const d = visible(cid, false).find((x) => x.id === m[1]);
+      if (!d || !d.invoice) return err(404, "not_found", "not found");
+      if (method === "DELETE") {
+        if (!schedules[d.id]) return err(404, "not_found", "no scheduled payment for this bill");
+        delete schedules[d.id];
+        log(cid, "payment.schedule_cancelled", d.id);
+        return json(200, { document_id: d.id, status: "cancelled" });
+      }
+      if (method === "PUT") {
+        if (d.invoice.paid) return err(409, "conflict", "invoice already paid");
+        const date = String(body.date || "");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err(400, "invalid", "date must be YYYY-MM-DD");
+        if (date < day(0)) return err(400, "invalid", "the payment date cannot be in the past");
+        if (date > d.invoice.due) return err(400, "invalid", "the payment date must be on or before the due date");
+        schedules[d.id] = date;
+        log(cid, "payment.scheduled", d.id, "ok", "pay on " + date);
+        return json(200, { document_id: d.id, pay_date: date, status: "scheduled" });
+      }
     }
     if ((m = path.match(/^\/v1\/me\/documents\/(\w+)\/pay$/)) && method === "POST") {
       const [code, res] = payBills(cid, [m[1]], "", false);
@@ -457,6 +516,14 @@
     panel.append(
       button("Open the business portal", "primary wide", () => { location.href = "portal/index.html"; }),
       para("Play the sender: deliver new mail to Nimali's mailbox."), send,
+      para("Scheduled a bill? Skip ahead to its payment day:", "note"),
+      button("Run scheduled payments now", "ghost wide", async () => {
+        const n = runScheduled(true);
+        save();
+        if (window.__lankaoneReload) await window.__lankaoneReload();
+        const t = document.getElementById("toast");
+        if (t) { t.textContent = n ? `${n} scheduled payment${n > 1 ? "s" : ""} made` : "No scheduled payments yet"; t.hidden = false; setTimeout(() => { t.hidden = true; }, 2600); }
+      }),
       para("Try family sharing: as Nimali, invite NIC 198876543210 on the Family page. Then switch to Kasun to accept and help.", "note"),
       button("Switch to Kasun (family member)", "ghost wide", () => switchTo("198876543210")),
       button("Switch to Nimali (mailbox owner)", "ghost wide", () => switchTo("199012345678")),
@@ -464,5 +531,6 @@
     box.append(panel, button("Demo controls", "demo-toggle", () => { panel.hidden = !panel.hidden; }));
     document.body.append(box);
   }
+  runScheduled(false); save();
   document.addEventListener("DOMContentLoaded", controls);
 })();

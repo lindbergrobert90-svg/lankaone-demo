@@ -173,7 +173,7 @@
 
   // ---------- state and data ----------
   // mailbox is null for your own mailbox, or a share you help with.
-  const state = { config: {}, token: null, me: null, docs: [], senders: [], activity: [], sharing: [], mailbox: null,
+  const state = { config: {}, token: null, me: null, docs: [], senders: [], activity: [], sharing: [], mailbox: null, reminders: null,
     view: "inbox", sel: null, filter: "all", q: "", files: {}, picked: new Set() };
   function revokeBlobs() { for (const f of Object.values(state.files)) URL.revokeObjectURL(f.url); state.files = {}; }
 
@@ -192,10 +192,11 @@
     state.picked = new Set([...state.picked].filter((id) => state.docs.some((d) => d.id === id && d.invoice && !d.invoice.paid)));
   }
   async function loadSharing() { state.sharing = (await api("/v1/me/sharing")).sharing; }
+  async function loadReminders() { state.reminders = await api("/v1/me/reminders"); }
 
   window.__lankaoneReload = () => loadAll();
   async function loadAll() {
-    const [me, senders] = await Promise.all([api("/v1/me"), api("/v1/me/senders"), loadSharing()]);
+    const [me, senders] = await Promise.all([api("/v1/me"), api("/v1/me/senders"), loadSharing(), loadReminders()]);
     state.me = me; state.senders = senders.senders;
     state.mailbox = helping().find((s) => s.id === store.get("lk-mailbox")) || null;
     await loadDocs();
@@ -263,6 +264,7 @@
   function statusTag(d) {
     if (!d.invoice) return null;
     if (d.invoice.paid) return h("span", { class: "tag ok", text: t("paid") });
+    if (d.invoice.scheduled_for) return h("span", { class: "tag ok", text: t("scheduledTag", { date: fmtDate(localDate(d.invoice.scheduled_for)) }) });
     const days = Math.round((localDate(d.invoice.due) - today()) / 864e5);
     const label = days < 0 ? t("overdue") : days === 0 ? t("dueToday") : t("dueIn", { n: days });
     return h("span", { class: "tag due", text: label });
@@ -276,7 +278,7 @@
       onclick: () => { state.filter = f; renderList(); } }, t(key))));
     const items = $("items");
     if (state.view === "senders") return items.replaceChildren(h("p", { class: "note empty", text: t("sendersIntro") }), ...state.senders.map(senderRow));
-    if (state.view === "security") return items.replaceChildren(profilePanel(),
+    if (state.view === "security") return items.replaceChildren(profilePanel(), reminderSetting(),
       h("button", { class: "item", type: "button", onclick: () => go("security", "activity") }, h("div", { class: "logo" }, icon("security")),
         h("div", {}, h("b", { text: t("activity") })), h("div", { class: "side", text: "›" })));
     if (state.view === "family") return items.replaceChildren(...familyList());
@@ -285,8 +287,9 @@
     const q = state.q.trim().toLowerCase();
     if (q) list = list.filter((d) => (d.sender_name + " " + d.title).toLowerCase().includes(q));
     if (!list.length) return items.replaceChildren(h("p", { class: "empty", text: t(state.view === "topay" ? "emptyToPay" : "emptyInbox") }));
-    if (state.view === "topay" && canPay()) return items.replaceChildren(...payList(list));
-    items.replaceChildren(...list.map(docRow));
+    const banner = reminderBanner();
+    if (state.view === "topay" && canPay()) return items.replaceChildren(...[banner, ...payList(list)].filter(Boolean));
+    items.replaceChildren(...[banner, ...list.map(docRow)].filter(Boolean));
   }
   function docRow(d) {
     return h("button", {
@@ -315,6 +318,16 @@
       onclick: () => openPay(chosen) }));
     return [head, ...rows, bar];
   }
+  // Bills due soon, today or overdue that have no payment date yet.
+  function reminderBanner() {
+    const r = state.reminders;
+    if (state.mailbox || !r || !r.need_action) return null;
+    const overdue = r.bills.some((b) => b.stage === "overdue" && !b.scheduled_for);
+    return h("div", { class: "panel remind" + (overdue ? " overdue" : "") },
+      h("b", { text: t(r.need_action === 1 ? "attentionOne" : "attention", { n: r.need_action }) }),
+      h("p", { class: "note", text: t("attentionSub") }),
+      state.view === "topay" ? null : h("button", { class: "accent small", type: "button", text: t("seeBills"), onclick: () => go("topay") }));
+  }
   function senderRow(s) {
     const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(s.digital),
       "aria-label": s.name + ": " + t("digital"),
@@ -337,6 +350,17 @@
         h("dt", { text: t("sludiLinked") }), h("dd", { text: t(me.sludi_linked ? "yes" : "no") }),
         h("dt", { text: t("memberSince") }), h("dd", { text: fmtDate(new Date(me.member_since)) })),
       h("p", { class: "note", text: t("neverLinks") }));
+  }
+
+  function reminderSetting() {
+    const sel = h("select", { id: "remindDays", onchange: async (e) => {
+      try { state.reminders = await api("/v1/me/reminders", { method: "PUT", body: { remind_days: Number(e.target.value) } }); toast(t("remindSaved")); }
+      catch (x) { toast(x.message); }
+    } }, [[0, "rem_0"], [1, "rem_1"], [3, "rem_3"], [5, "rem_5"], [7, "rem_7"], [-1, "rem_never"]].map(([v, k]) => h("option", { value: String(v), text: t(k) })));
+    sel.value = String(state.reminders ? state.reminders.remind_days : 3);
+    return h("div", { class: "panel form" }, h("h2", { text: t("remindTitle") }),
+      h("label", { for: "remindDays", text: t("remindLabel") }), sel,
+      h("p", { class: "note", text: t("remindNote") }));
   }
 
   // ---------- family sharing ----------
@@ -429,7 +453,8 @@
     "citizen.signed_in": "act_signed_in", "citizen.signed_up": "act_signed_up", "consent.changed": "act_consent",
     "citizen.sludi_linked": "act_sludi_linked", "citizen.registered": "act_registered", "sharing.invited": "act_invited",
     "sharing.accepted": "act_accepted", "sharing.declined": "act_declinedInv", "sharing.ended": "act_shareEnded",
-    "payments.batch": "act_batch" };
+    "payments.batch": "act_batch", "payment.scheduled": "act_scheduled", "payment.schedule_cancelled": "act_schedCancelled",
+    "reminders.changed": "act_remChanged" };
   // Activity details start with "helper: <name>" when a family member acted.
   const helperName = (detail) => (detail && detail.startsWith("helper: ") ? detail.slice(8).replace(/\s+(LKR|\(|combined).*$/, "") : "");
   function renderReader() {
@@ -458,8 +483,18 @@
         h("p", { class: "muted", text: t(state.view === "senders" ? "sendersIntro" : state.view === "topay" && canPay() ? "pickHint" : "selectDoc") })));
     }
     const actions = h("div", { class: "actions" });
-    if (d.invoice && !d.invoice.paid && canPay()) actions.append(h("button", { class: "accent", type: "button",
-      text: t("pay", { amount: money(d.invoice.amount_cents, d.invoice.currency) }), onclick: () => openPay([d]) }));
+    let planNote = null;
+    if (d.invoice && !d.invoice.paid && canPay()) {
+      actions.append(h("button", { class: "accent", type: "button",
+        text: t("payNowAmount", { amount: money(d.invoice.amount_cents, d.invoice.currency) }), onclick: () => openPay([d]) }));
+      if (!state.mailbox) {
+        actions.append(h("button", { class: "ghost", type: "button", text: t(d.invoice.scheduled_for ? "changeDate" : "schedule"), onclick: () => openSchedule(d) }));
+        if (d.invoice.scheduled_for) actions.append(h("button", { class: "ghost", type: "button", text: t("cancelSchedule"), onclick: () => cancelSchedule(d) }));
+      }
+    }
+    if (d.invoice && !d.invoice.paid && d.invoice.scheduled_for) {
+      planNote = h("p", { class: "plan", text: t("willPayOn", { date: fmtDate(localDate(d.invoice.scheduled_for)) }) });
+    }
     const meta = h("div", { class: "meta" }, h("div", {}, h("span", { text: t("issued") }), h("strong", { text: fmtDate(localDate(d.issued)) })));
     if (d.invoice) {
       meta.append(h("div", {}, h("span", { text: t("amount") }), h("strong", { text: money(d.invoice.amount_cents, d.invoice.currency) })),
@@ -468,11 +503,11 @@
     }
     const frame = h("div", { class: "pdf-pages", role: "document", "aria-label": d.title, "aria-busy": "true" },
       h("p", { class: "muted", text: t("loadingDoc") }));
-    r.replaceChildren(back,
+    r.replaceChildren(...[back,
       h("div", { class: "doc-head" }, senderLogo(d.sender_id, d.sender_name),
         h("div", {}, h("b", { text: d.sender_name }), d.verified_sender ? h("div", { class: "verified" }, icon("security"), t("verifiedSender")) : null),
         actions),
-      h("h2", { class: "doc-title", text: d.title }), meta, frame);
+      h("h2", { class: "doc-title", text: d.title }), meta, planNote, frame].filter(Boolean));
     showFile(d, frame, actions);
   }
   async function showFile(d, frame, actions) {
@@ -517,6 +552,53 @@
     box.removeAttribute("aria-busy");
   }
 
+  // ---------- scheduling: pay on a chosen day, from today to the due date ----------
+  let scheduling = null;
+  function openSchedule(d) {
+    scheduling = d;
+    const input = $("schedDate");
+    input.min = isoDay(0);
+    input.max = d.invoice.due;
+    input.value = d.invoice.scheduled_for || d.invoice.due;
+    $("schedWhat").textContent = d.sender_name + " · " + d.title + " · " + money(d.invoice.amount_cents, d.invoice.currency);
+    $("schedHint").textContent = t("scheduleHint", { due: fmtDate(localDate(d.invoice.due)) });
+    $("schedError").textContent = "";
+    $("schedConfirm").disabled = false;
+    $("schedDialog").showModal();
+  }
+  async function confirmSchedule() {
+    const d = scheduling; if (!d) return;
+    const date = $("schedDate").value;
+    if (!date || date < isoDay(0) || date > d.invoice.due) { $("schedError").textContent = t("scheduleHint", { due: fmtDate(localDate(d.invoice.due)) }); return; }
+    $("schedConfirm").disabled = true;
+    try {
+      await api(docPath(d.id) + "/schedule", { method: "PUT", body: { date } });
+      d.invoice.scheduled_for = date;
+      $("schedDialog").close();
+      toast(t("scheduleSaved", { date: fmtDate(localDate(date)) }));
+      await loadReminders().catch(() => {});
+      render();
+    } catch (e) {
+      if (e instanceof StepUpNeeded && state.config.mode === "oidc") {
+        $("schedError").textContent = t("stepUp");
+        store.set("lk-return", "#" + state.view + "/" + d.id);
+        setTimeout(() => oidcLogin(stepUpParams()), 900);
+        return;
+      }
+      $("schedError").textContent = e.message;
+      $("schedConfirm").disabled = false;
+    }
+  }
+  async function cancelSchedule(d) {
+    try {
+      await api(docPath(d.id) + "/schedule", { method: "DELETE" });
+      delete d.invoice.scheduled_for;
+      toast(t("scheduleCancelled"));
+      await loadReminders().catch(() => {});
+      render();
+    } catch (e) { toast(e.message); }
+  }
+
   // ---------- paying: one bill or several, always one confirmation ----------
   let paying = null;
   function openPay(bills) {
@@ -540,7 +622,8 @@
         ? await api(docPath(bills[0].id) + "/pay", { method: "POST" })
         : await api(base() + "/payments", { method: "POST", body: { document_ids: bills.map((d) => d.id) } });
       $("payDialog").close();
-      for (const d of bills) { d.invoice.paid = true; d.status = "paid"; state.picked.delete(d.id); }
+      for (const d of bills) { d.invoice.paid = true; d.status = "paid"; delete d.invoice.scheduled_for; state.picked.delete(d.id); }
+      loadReminders().then(render).catch(() => {});
       toast(bills.length === 1 ? t("paidToast", { ref: res.payment_ref }) : t("paidManyToast", { n: bills.length, ref: res.payment_ref }));
       render();
     } catch (e) {
@@ -566,6 +649,8 @@
     $("search").addEventListener("input", (e) => { state.q = e.target.value; renderList(); });
     $("mailbox").addEventListener("change", (e) => switchMailbox(helping().find((s) => s.id === e.target.value) || null));
     $("payConfirm").addEventListener("click", confirmPay);
+    $("schedConfirm").addEventListener("click", confirmSchedule);
+    $("schedDialog").addEventListener("close", () => { scheduling = null; });
     $("payDialog").addEventListener("close", () => { paying = null; });
     window.addEventListener("hashchange", () => { if (state.me) route(); });
     $("oidcLogin").addEventListener("click", () => { store.set("lk-return", location.hash || "#inbox"); oidcLogin().catch((e) => showSignIn(e.message)); });
